@@ -8,6 +8,8 @@
 using Compendium.Adapters.PostgreSQL.Configuration;
 using Compendium.Adapters.PostgreSQL.EventStore;
 using Compendium.Core.EventSourcing;
+using Compendium.Infrastructure.Observability;
+using Compendium.Multitenancy;
 using AwesomeAssertions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -120,6 +122,22 @@ public class PostgreSqlEventStoreTests
 
         // Assert
         act.Should().NotThrow();
+    }
+
+    [Fact]
+    public void Ctor_OfVersion102_IsStillThere()
+    {
+        // A library compiled against 1.0.2 calls this exact signature. An optional parameter added to a constructor replaces it.
+        var constructor = typeof(PostgreSqlEventStore).GetConstructor(
+        [
+            typeof(IOptions<PostgreSqlOptions>),
+            typeof(IEventDeserializer),
+            typeof(ILogger<PostgreSqlEventStore>),
+            typeof(ITenantContext),
+            typeof(IMetrics),
+        ]);
+
+        constructor.Should().NotBeNull();
     }
 
     [Fact]

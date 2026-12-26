@@ -6,6 +6,7 @@
 // -----------------------------------------------------------------------
 
 using System.Buffers;
+using System.ComponentModel;
 using System.Data;
 using System.Diagnostics;
 using System.Text.Json;
@@ -41,6 +42,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
     private readonly ITenantContext? _tenantContext;
     private readonly Infrastructure.Observability.IMetrics? _metrics;
     private readonly IEventTypeRegistry? _eventTypeRegistry;
+    private readonly NpgsqlDataSource? _dataSource;
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly SemaphoreSlim _connectionSemaphore;
     private readonly string _enhancedConnectionString;
@@ -61,8 +63,13 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
     /// When it is not supplied, events are stamped with their assembly qualified name — the
     /// behaviour that predates logical names, byte for byte — and a warning says so once.
     /// <c>AddPostgreSqlEventStore</c> always registers one, so this fallback is only reachable by
-    /// constructing the store by hand. It is the last parameter so that no existing positional
-    /// call changes meaning.
+    /// constructing the store by hand.
+    /// </param>
+    /// <param name="dataSource">
+    /// The data source connections are taken from, by this store and by the <see cref="PostgreSqlStreamingEventStore"/> around it.
+    /// Give the one of the application, so that they share one pool; without it the store opens a pool of its own from the
+    /// connection string of the options. The pool settings and the command timeout of the options do not apply to it, and the
+    /// store does not dispose it. <c>AddPostgreSqlEventStore</c> never passes one that is merely registered in the container.
     /// </param>
     public PostgreSqlEventStore(
         IOptions<PostgreSqlOptions> options,
@@ -70,7 +77,8 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
         ILogger<PostgreSqlEventStore> logger,
         ITenantContext? tenantContext = null,
         Infrastructure.Observability.IMetrics? metrics = null,
-        IEventTypeRegistry? eventTypeRegistry = null)
+        IEventTypeRegistry? eventTypeRegistry = null,
+        NpgsqlDataSource? dataSource = null)
     {
         _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
         _eventDeserializer = eventDeserializer ?? throw new ArgumentNullException(nameof(eventDeserializer));
@@ -78,6 +86,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
         _tenantContext = tenantContext;
         _metrics = metrics;
         _eventTypeRegistry = eventTypeRegistry;
+        _dataSource = dataSource;
 
         if (string.IsNullOrWhiteSpace(_options.ConnectionString))
         {
@@ -101,9 +110,18 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
         // Build enhanced connection string with pooling parameters
         _enhancedConnectionString = PostgreSqlConnectionStringBuilder.BuildConnectionString(_options);
 
-        _logger.LogInformation(
-            "PostgreSQL EventStore initialized with pooling: App MaxPoolSize={AppMaxPoolSize}, Npgsql Min/Max={NpgsqlMin}/{NpgsqlMax}, CommandTimeout={CommandTimeout}s",
-            _options.MaxPoolSize, _options.MinimumPoolSize, _options.MaximumPoolSize, _options.CommandTimeout);
+        if (_dataSource is null)
+        {
+            _logger.LogInformation(
+                "PostgreSQL EventStore initialized with pooling: App MaxPoolSize={AppMaxPoolSize}, Npgsql Min/Max={NpgsqlMin}/{NpgsqlMax}, CommandTimeout={CommandTimeout}s",
+                _options.MaxPoolSize, _options.MinimumPoolSize, _options.MaximumPoolSize, _options.CommandTimeout);
+        }
+        else
+        {
+            _logger.LogInformation(
+                "PostgreSQL EventStore initialized on the data source of the application: App MaxPoolSize={AppMaxPoolSize}",
+                _options.MaxPoolSize);
+        }
 
         _jsonOptions = new JsonSerializerOptions
         {
@@ -113,6 +131,31 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
 
         _connectionSemaphore = new SemaphoreSlim(_options.MaxPoolSize, _options.MaxPoolSize);
     }
+
+    /// <summary>
+    /// The constructor of version 1.0.2, for assemblies compiled against it: an optional parameter added to a constructor changes
+    /// its signature, and they would stop with a <see cref="MissingMethodException"/>.
+    /// </summary>
+    /// <param name="options">PostgreSQL configuration options.</param>
+    /// <param name="eventDeserializer">The secure event deserializer.</param>
+    /// <param name="logger">The logger instance.</param>
+    /// <param name="tenantContext">The tenant context for multi-tenancy support.</param>
+    /// <param name="metrics">Optional metrics collector for connection pooling instrumentation.</param>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public PostgreSqlEventStore(
+        IOptions<PostgreSqlOptions> options,
+        IEventDeserializer eventDeserializer,
+        ILogger<PostgreSqlEventStore> logger,
+        ITenantContext? tenantContext,
+        Infrastructure.Observability.IMetrics? metrics)
+        : this(options, eventDeserializer, logger, tenantContext, metrics, eventTypeRegistry: null)
+    {
+    }
+
+    /// <summary>
+    /// The data source given to this store, for the stream that is built around it.
+    /// </summary>
+    internal NpgsqlDataSource? DataSource => _dataSource;
 
     /// <inheritdoc />
     public async Task<Result> AppendEventsAsync(
@@ -232,7 +275,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
 
         try
         {
-            using var connection = new NpgsqlConnection(_enhancedConnectionString);
+            using var connection = CreateConnection();
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
@@ -378,7 +421,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
 
         try
         {
-            using var connection = new NpgsqlConnection(_enhancedConnectionString);
+            using var connection = CreateConnection();
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             try
@@ -544,7 +587,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
 
         try
         {
-            using var connection = new NpgsqlConnection(_enhancedConnectionString);
+            using var connection = CreateConnection();
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             var sql = $@"
@@ -615,7 +658,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
 
         try
         {
-            using var connection = new NpgsqlConnection(_enhancedConnectionString);
+            using var connection = CreateConnection();
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             var sql = $@"
@@ -698,7 +741,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
 
         try
         {
-            using var connection = new NpgsqlConnection(_enhancedConnectionString);
+            using var connection = CreateConnection();
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             // Optimized query using covering index (COMP-012)
@@ -784,7 +827,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
 
         try
         {
-            using var connection = new NpgsqlConnection(_enhancedConnectionString);
+            using var connection = CreateConnection();
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             var sql = $@"
@@ -848,7 +891,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
 
         try
         {
-            using var connection = new NpgsqlConnection(_enhancedConnectionString);
+            using var connection = CreateConnection();
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             var sql = $@"
@@ -905,7 +948,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
 
         try
         {
-            using var connection = new NpgsqlConnection(_enhancedConnectionString);
+            using var connection = CreateConnection();
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             var sql = $@"
@@ -947,7 +990,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
 
         try
         {
-            using var connection = new NpgsqlConnection(_enhancedConnectionString);
+            using var connection = CreateConnection();
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             var sql = $@"
@@ -984,7 +1027,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
 
         try
         {
-            using var connection = new NpgsqlConnection(_enhancedConnectionString);
+            using var connection = CreateConnection();
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             var sql = $@"
@@ -1049,7 +1092,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
 
         try
         {
-            using var connection = new NpgsqlConnection(_enhancedConnectionString);
+            using var connection = CreateConnection();
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             var createTableSql = $@"
@@ -1176,6 +1219,12 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
     }
 
     /// <summary>
+    /// Opens nothing yet: a connection of the data source given to the store, else of the pool of its options.
+    /// </summary>
+    private NpgsqlConnection CreateConnection() =>
+        _dataSource?.CreateConnection() ?? new NpgsqlConnection(_enhancedConnectionString);
+
+    /// <summary>
     /// Tells the caller whether another attempt makes sense: <see cref="ErrorType.Unavailable"/> when the database did not answer,
     /// or not yet, <see cref="ErrorType.Failure"/> when it refused and will refuse again.
     /// </summary>
@@ -1245,7 +1294,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
             try
             {
                 var connectionAcquisitionSw = System.Diagnostics.Stopwatch.StartNew();
-                using var connection = new NpgsqlConnection(_enhancedConnectionString);
+                using var connection = CreateConnection();
                 await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
                 connectionAcquisitionSw.Stop();
                 _metrics?.RecordConnectionAcquisition(connectionAcquisitionSw.Elapsed.TotalMilliseconds, operation);

@@ -180,7 +180,7 @@ public sealed class PostgreSqlStreamingEventStore : IStreamingEventStore, IAsync
         await _connectionSemaphore.WaitAsync(cancellationToken);
         try
         {
-            using var connection = new NpgsqlConnection(_options.ConnectionString);
+            using var connection = CreateConnection();
             var count = await connection.QuerySingleAsync<long>(query, new
             {
                 StreamId = streamId,
@@ -210,7 +210,7 @@ public sealed class PostgreSqlStreamingEventStore : IStreamingEventStore, IAsync
         await _connectionSemaphore.WaitAsync(cancellationToken);
         try
         {
-            using var connection = new NpgsqlConnection(_options.ConnectionString);
+            using var connection = CreateConnection();
             var maxPosition = await connection.QuerySingleAsync<long>(query, new
             {
                 TenantId = GetTenantId()
@@ -259,7 +259,7 @@ public sealed class PostgreSqlStreamingEventStore : IStreamingEventStore, IAsync
         await _connectionSemaphore.WaitAsync(cancellationToken);
         try
         {
-            using var connection = new NpgsqlConnection(_options.ConnectionString);
+            using var connection = CreateConnection();
             var rawEvents = await connection.QueryAsync<RawEventData>(sql, new
             {
                 FromPosition = fromPosition,
@@ -328,6 +328,12 @@ public sealed class PostgreSqlStreamingEventStore : IStreamingEventStore, IAsync
     }
 
     /// <summary>
+    /// Opens nothing yet: the stream reads where the store around which it is built writes.
+    /// </summary>
+    private NpgsqlConnection CreateConnection() =>
+        _baseEventStore.DataSource?.CreateConnection() ?? new NpgsqlConnection(_options.ConnectionString);
+
+    /// <summary>
     /// Parses headers from the metadata JSON.
     /// </summary>
     private Dictionary<string, object>? ParseHeaders(object? metadata)
@@ -392,7 +398,7 @@ public sealed class PostgreSqlStreamingEventStore : IStreamingEventStore, IAsync
         await _connectionSemaphore.WaitAsync(cancellationToken);
         try
         {
-            using var connection = new NpgsqlConnection(_options.ConnectionString);
+            using var connection = CreateConnection();
             await connection.ExecuteAsync(query);
 
             _logger.LogInformation("Streaming event store indexes created");
