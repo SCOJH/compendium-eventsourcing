@@ -22,8 +22,8 @@
     <Company>Sassy Solutions</Company>
     <Copyright>Copyright (c) 2026 Sassy Solutions</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/SCOJH/eventsourcing</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/SCOJH/eventsourcing.git</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/SCOJH/compendium-eventsourcing</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/SCOJH/compendium-eventsourcing.git</RepositoryUrl>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
