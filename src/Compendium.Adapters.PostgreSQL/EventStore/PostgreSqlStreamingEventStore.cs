@@ -134,13 +134,7 @@ public sealed class PostgreSqlStreamingEventStore : IStreamingEventStore, IAsync
 
         while (hasMoreEvents && !cancellationToken.IsCancellationRequested)
         {
-            var events = await GetEventBatchAsync(streamId, currentPosition, batchSize, cancellationToken);
-
-            if (!events.Any())
-            {
-                hasMoreEvents = false;
-                yield break;
-            }
+            var (events, stop) = await GetEventBatchAsync(streamId, currentPosition, batchSize, cancellationToken);
 
             foreach (var eventData in events)
             {
@@ -148,14 +142,24 @@ public sealed class PostgreSqlStreamingEventStore : IStreamingEventStore, IAsync
                 currentPosition = Math.Max(currentPosition, eventData.GlobalPosition);
             }
 
-            // If we got fewer events than the batch size, we've reached the end
+            // The events read before an unreadable one are handed over first, then the stream stops on it:
+            // the consumer applies what it can read and its checkpoint stays just before the gap.
+            if (stop is not null)
+            {
+                throw stop;
+            }
+
+            if (!events.Any())
+            {
+                hasMoreEvents = false;
+                yield break;
+            }
+
+            // If we got fewer events than the batch size, we've reached the end. Otherwise the next batch reads past the last
+            // position handed over (the query is strictly greater): moving it one further would skip the event right after.
             if (events.Count < batchSize)
             {
                 hasMoreEvents = false;
-            }
-            else
-            {
-                currentPosition++; // Move to next position for next batch
             }
         }
     }
@@ -223,9 +227,10 @@ public sealed class PostgreSqlStreamingEventStore : IStreamingEventStore, IAsync
     #endregion
 
     /// <summary>
-    /// Gets a batch of events for streaming.
+    /// Gets a batch of events for streaming: the events in order up to the first one that cannot be read, and, when there is one,
+    /// the exception the stream stops on once the events before it are handed over.
     /// </summary>
-    private async Task<List<EventData>> GetEventBatchAsync(
+    private async Task<(List<EventData> Events, InvalidOperationException? Stop)> GetEventBatchAsync(
         string? streamId,
         long fromPosition,
         int batchSize,
@@ -267,6 +272,7 @@ public sealed class PostgreSqlStreamingEventStore : IStreamingEventStore, IAsync
 
             foreach (var rawEvent in rawEvents)
             {
+                EventData eventData;
                 try
                 {
                     // Deserialize the domain event
@@ -274,26 +280,7 @@ public sealed class PostgreSqlStreamingEventStore : IStreamingEventStore, IAsync
                         rawEvent.EventDataJson,
                         rawEvent.EventType);
 
-                    if (deserializationResult.IsSuccess)
-                    {
-                        var eventData = new EventData
-                        {
-                            EventId = rawEvent.EventId,
-                            StreamId = rawEvent.StreamId,
-                            StreamPosition = rawEvent.StreamPosition,
-                            GlobalPosition = rawEvent.GlobalPosition,
-                            EventType = rawEvent.EventType,
-                            EventDataJson = rawEvent.EventDataJson,
-                            Event = deserializationResult.Value,
-                            Timestamp = rawEvent.Timestamp,
-                            UserId = rawEvent.UserId,
-                            TenantId = rawEvent.TenantId,
-                            Headers = ParseHeaders(rawEvent.Headers)
-                        };
-
-                        events.Add(eventData);
-                    }
-                    else
+                    if (deserializationResult.IsFailure)
                     {
                         _logger.LogWarning("Failed to deserialize event {EventId} of type {EventType}: {Error}",
                             rawEvent.EventId, rawEvent.EventType, deserializationResult.Error.Message);
@@ -301,23 +288,38 @@ public sealed class PostgreSqlStreamingEventStore : IStreamingEventStore, IAsync
                         // Skipping the event here would let a projection checkpoint advance past
                         // the gap, and a position once advanced is never replayed. Stopping the
                         // stream is the only way to keep the omission recoverable.
-                        throw new InvalidOperationException(
+                        return (events, new InvalidOperationException(
                             $"Event {rawEvent.EventId} of type '{rawEvent.EventType}' in stream " +
-                            $"'{rawEvent.StreamId}' could not be deserialized: {deserializationResult.Error.Message}");
+                            $"'{rawEvent.StreamId}' could not be deserialized: {deserializationResult.Error.Message}"));
                     }
-                }
-                catch (InvalidOperationException)
-                {
-                    // The stop signal raised just above: it must reach the consumer.
-                    throw;
+
+                    eventData = new EventData
+                    {
+                        EventId = rawEvent.EventId,
+                        StreamId = rawEvent.StreamId,
+                        StreamPosition = rawEvent.StreamPosition,
+                        GlobalPosition = rawEvent.GlobalPosition,
+                        EventType = rawEvent.EventType,
+                        EventDataJson = rawEvent.EventDataJson,
+                        Event = deserializationResult.Value,
+                        Timestamp = rawEvent.Timestamp,
+                        UserId = rawEvent.UserId,
+                        TenantId = rawEvent.TenantId,
+                        Headers = ParseHeaders(rawEvent.Headers)
+                    };
                 }
                 catch (Exception ex)
                 {
+                    // Any other failure to read the row stops the stream as well: never a hole.
                     _logger.LogError(ex, "Error processing event {EventId} during streaming", rawEvent.EventId);
+                    return (events, new InvalidOperationException(
+                        $"Event {rawEvent.EventId} of type '{rawEvent.EventType}' in stream '{rawEvent.StreamId}' could not be read: {ex.Message}", ex));
                 }
+
+                events.Add(eventData);
             }
 
-            return events;
+            return (events, null);
         }
         finally
         {

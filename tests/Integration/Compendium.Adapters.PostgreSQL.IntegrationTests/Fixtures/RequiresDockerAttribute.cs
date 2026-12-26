@@ -25,6 +25,20 @@ public sealed class RequiresDockerFactAttribute : FactAttribute
 }
 
 /// <summary>
+/// Custom Theory attribute that skips the test when Docker is not available.
+/// </summary>
+public sealed class RequiresDockerTheoryAttribute : TheoryAttribute
+{
+    public RequiresDockerTheoryAttribute()
+    {
+        if (!DockerDetection.IsDockerAvailable)
+        {
+            Skip = "Docker is not running or misconfigured. Start Docker to run integration tests.";
+        }
+    }
+}
+
+/// <summary>
 /// Docker availability detection cache.
 /// </summary>
 internal static class DockerDetection
