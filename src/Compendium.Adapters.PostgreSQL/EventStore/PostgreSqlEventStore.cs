@@ -147,15 +147,10 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
                 // Use COPY for very large batches (>= 500 events) - fastest for bulk operations
                 result = await AppendEventsCopyAsync(aggregateId, eventList, expectedVersion, cancellationToken).ConfigureAwait(false);
             }
-            else if (eventList.Count >= 10)
-            {
-                // Use batched INSERT for medium batches (10-499 events) - good balance
-                result = await AppendEventsBatchedAsync(aggregateId, eventList, expectedVersion, cancellationToken).ConfigureAwait(false);
-            }
             else
             {
-                // Use standard insert for small batches (< 10 events) - low overhead
-                result = await AppendEventsStandardAsync(aggregateId, eventList, expectedVersion, cancellationToken).ConfigureAwait(false);
+                // One INSERT is one round trip, whatever the number of events
+                result = await AppendEventsBatchedAsync(aggregateId, eventList, expectedVersion, cancellationToken).ConfigureAwait(false);
             }
 
             sw.Stop();
@@ -210,6 +205,10 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
     /// Optimal for very large batches (>= 500 events).
     /// Target: 10,000+ events/sec.
     /// </summary>
+    /// <remarks>
+    /// COPY sends its rows in several messages whatever surrounds it, so a lock that a trigger takes lasts as long as the client
+    /// needs to send them: what the single INSERT avoids is not avoidable here, and the transaction stays.
+    /// </remarks>
     private async Task<Result> AppendEventsCopyAsync(
         string aggregateId,
         IReadOnlyList<IDomainEvent> eventList,
@@ -346,145 +345,16 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
     }
 
     /// <summary>
-    /// Standard append implementation using Dapper's parameter batching.
-    /// Optimal for small batches (less than 10 events).
-    /// </summary>
-    private async Task<Result> AppendEventsStandardAsync(
-        string aggregateId,
-        IReadOnlyList<IDomainEvent> eventList,
-        long expectedVersion,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(aggregateId))
-        {
-            return Error.Validation("EventStore.InvalidAggregateId", "AggregateId cannot be null or empty");
-        }
-
-        ArgumentNullException.ThrowIfNull(eventList);
-        ThrowIfDisposed();
-
-        if (eventList.Count == 0)
-        {
-            return Result.Success();
-        }
-
-        await _connectionSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-        try
-        {
-            using var connection = new NpgsqlConnection(_enhancedConnectionString);
-            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-
-            using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
-
-            try
-            {
-                // Check current version for optimistic concurrency control
-                var currentVersion = await GetCurrentVersionAsync(connection, transaction, aggregateId, cancellationToken).ConfigureAwait(false);
-
-                if (expectedVersion != -1 && expectedVersion != currentVersion)
-                {
-                    _logger.LogWarning(
-                        "Concurrency conflict for aggregate {AggregateId}. Expected version: {ExpectedVersion}, Current version: {CurrentVersion}",
-                        aggregateId, expectedVersion, currentVersion);
-
-                    return Error.Conflict("EventStore.ConcurrencyConflict",
-                        $"Expected version {expectedVersion} but current version is {currentVersion}");
-                }
-
-                // Prepare events for insertion
-                var insertSql = $@"
-                    INSERT INTO {_options.TableName} (
-                        stream_id, stream_type, version, stream_position, event_type, event_data,
-                        metadata, tenant_id, created_at, created_by, event_id, occurred_on
-                    ) VALUES (
-                        @StreamId, @StreamType, @Version, @StreamPosition, @EventType, @EventData::jsonb,
-                        @Metadata::jsonb, @TenantId, @CreatedAt, @CreatedBy, @EventId, @OccurredOn
-                    )";
-
-                var now = DateTimeOffset.UtcNow;
-                var tenantId = _tenantContext?.TenantId;
-                var version = currentVersion;
-
-                var parameters = eventList.Select(domainEvent =>
-                {
-                    version++;
-                    var metadata = new Dictionary<string, object>
-                    {
-                        ["CorrelationId"] = Guid.NewGuid().ToString(),
-                        ["Timestamp"] = now.Ticks,
-                        ["EventVersion"] = version
-                    };
-
-                    return new
-                    {
-                        StreamId = aggregateId,
-                        StreamType = domainEvent.AggregateType,
-                        Version = version,
-                        StreamPosition = version, // Stream position equals version
-                        EventType = ResolveEventTypeName(domainEvent.GetType()),
-                        EventData = JsonSerializer.Serialize(domainEvent, domainEvent.GetType(), _jsonOptions),
-                        Metadata = JsonSerializer.Serialize(metadata, _jsonOptions),
-                        TenantId = tenantId,
-                        CreatedAt = now,
-                        CreatedBy = "system", // Could be enhanced with user context
-                        EventId = domainEvent.EventId,
-                        OccurredOn = domainEvent.OccurredOn
-                    };
-                }).ToList();
-
-                var rowsAffected = await connection.ExecuteAsync(insertSql, parameters, transaction).ConfigureAwait(false);
-
-                if (rowsAffected != eventList.Count)
-                {
-                    _logger.LogError(
-                        "Expected to insert {ExpectedCount} events but {ActualCount} were inserted for aggregate {AggregateId}",
-                        eventList.Count, rowsAffected, aggregateId);
-
-                    return Error.Failure("EventStore.InsertionFailed", "Not all events were inserted successfully");
-                }
-
-                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-
-                _logger.LogDebug(
-                    "Appended {EventCount} events to aggregate {AggregateId} (tenant: {TenantId})",
-                    eventList.Count, aggregateId, tenantId);
-
-                return Result.Success();
-            }
-            catch (PostgresException ex) when (ex.SqlState == "23505") // Unique constraint violation
-            {
-                _logger.LogWarning(ex,
-                    "Unique constraint violation while appending events to aggregate {AggregateId}. This may indicate a concurrency conflict.",
-                    aggregateId);
-
-                return Error.Conflict("EventStore.ConcurrencyConflict",
-                    "A concurrency conflict occurred while appending events");
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to append events to aggregate {AggregateId}", aggregateId);
-                return Failed("EventStore.AppendFailed", ex);
-            }
-        }
-        catch (NpgsqlException ex)
-        {
-            // The connection could not be opened: an error like any other, as for the reads.
-            _logger.LogError(ex, "Failed to connect to append events to aggregate {AggregateId}", aggregateId);
-            return Failed("EventStore.AppendFailed", ex);
-        }
-        finally
-        {
-            _connectionSemaphore.Release();
-        }
-    }
-
-    /// <summary>
     /// Optimized batch append using single INSERT with multiple VALUES.
     /// Uses NpgsqlCommand with parameterized queries (Npgsql auto-prepares at connection pool level).
-    /// Optimal for medium batches (10-499 events).
-    /// Target: >= 5,000 events/sec for batches of 100 events.
+    /// For everything below 500 events. Target: >= 5,000 events/sec for batches of 100 events.
     /// </summary>
+    /// <remarks>
+    /// Without a transaction around it. The INSERT is atomic, and when a trigger serialises the appends, its lock is taken and given
+    /// back inside one statement: a process that is frozen between an INSERT and a COMMIT would block every other writer. The version
+    /// is read before; when somebody is faster, the unique index on (stream_id, version) refuses the rows. A table that the
+    /// application creates itself needs that index, as it did when there was a transaction: READ COMMITTED never replaced it.
+    /// </remarks>
     private async Task<Result> AppendEventsBatchedAsync(
         string aggregateId,
         IReadOnlyList<IDomainEvent> eventList,
@@ -511,12 +381,10 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
             using var connection = new NpgsqlConnection(_enhancedConnectionString);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-            using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
-
             try
             {
                 // Check current version for optimistic concurrency control
-                var currentVersion = await GetCurrentVersionAsync(connection, transaction, aggregateId, cancellationToken).ConfigureAwait(false);
+                var currentVersion = await GetCurrentVersionAsync(connection, null, aggregateId, cancellationToken).ConfigureAwait(false);
 
                 if (expectedVersion != -1 && expectedVersion != currentVersion)
                 {
@@ -581,7 +449,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
                             metadata, tenant_id, created_at, created_by, event_id, occurred_on
                         ) VALUES {valuesBuilder}";
 
-                    using var cmd = new NpgsqlCommand(insertSql, connection, transaction);
+                    using var cmd = new NpgsqlCommand(insertSql, connection);
                     // Only add the parameters we actually used (first parameterCount elements)
                     for (int i = 0; i < parameterCount; i++)
                     {
@@ -590,6 +458,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
 
                     var rowsAffected = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
+                    // Only a trigger or a rule of the application that drops rows gets here. The rows it let through are written.
                     if (rowsAffected != eventList.Count)
                     {
                         _logger.LogError(
@@ -598,8 +467,6 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
 
                         return Error.Failure("EventStore.InsertionFailed", "Not all events were inserted successfully");
                     }
-
-                    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
                     _logger.LogDebug(
                         "Appended {EventCount} events to aggregate {AggregateId} using batched insert (tenant: {TenantId})",
@@ -641,11 +508,11 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
     }
 
     /// <summary>
-    /// Gets the current version of an aggregate within a transaction.
+    /// Gets the current version of an aggregate, within a transaction when there is one.
     /// </summary>
     private async Task<long> GetCurrentVersionAsync(
         NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
+        NpgsqlTransaction? transaction,
         string aggregateId,
         CancellationToken cancellationToken)
     {
@@ -1248,7 +1115,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
     /// <summary>
     /// Gets the name an event is written under in the <c>event_type</c> column: the logical name
     /// the registry gives it when a registry is available, its assembly qualified name otherwise.
-    /// The three append strategies (COPY, batched, standard) all go through here, so the stored
+    /// Both append strategies (COPY and the single INSERT) go through here, so the stored
     /// name depends on the event, never on the size of the batch.
     /// </summary>
     /// <remarks>
