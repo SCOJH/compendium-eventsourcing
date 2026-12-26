@@ -11,4 +11,4 @@
 # it is always safe; scripts/test-summary.sh points out when reality is better
 # than the budget.
 
-Compendium.Adapters.PostgreSQL.IntegrationTests	4	4 tests carry an explicit Skip= on their [RequiresDockerFact] (flaky event seeding, and one timing-sensitive perf assertion). Each skip states its reason at the test.
+Compendium.Adapters.PostgreSQL.IntegrationTests	3	3 tests carry an explicit Skip= on their [RequiresDockerFact] (flaky event seeding in projection tests). Each skip states its reason at the test.

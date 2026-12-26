@@ -1,8 +1,8 @@
 # `Compendium.Adapters.PostgreSQL`
 
-PostgreSQL adapter for the [Compendium](https://github.com/sassy-solutions/compendium) event-sourcing framework. JSONB-backed event store + projection checkpoint store + streaming event store + saga process-manager repository, all on raw [Npgsql](https://github.com/npgsql/npgsql).
+PostgreSQL adapter for the [Compendium](https://github.com/SCOJH/Compendium) event-sourcing framework. JSONB-backed event store + projection checkpoint store + streaming event store + saga process-manager repository, all on raw [Npgsql](https://github.com/npgsql/npgsql).
 
-Originally extracted from `sassy-solutions/compendium` per ADR-0006 (multi-repo adapter split); now maintained in the [`SCOJH/eventsourcing`](https://github.com/SCOJH/eventsourcing) domain repo per ADR-0007 (repo-per-domain topology). See `MIGRATION.md` at the repo root for provenance.
+Originally extracted from `sassy-solutions/compendium` per ADR-0006 (multi-repo adapter split); now maintained in the [`SCOJH/compendium-eventsourcing`](https://github.com/SCOJH/compendium-eventsourcing) domain repo per ADR-0007 (repo-per-domain topology). See `MIGRATION.md` at the repo root for provenance.
 
 ## What's in this package
 
@@ -22,10 +22,33 @@ dotnet add package Compendium.Adapters.PostgreSQL
 ```
 
 ```csharp
-services.AddPostgreSqlEventStore(builder.Configuration.GetSection("Postgres"));
+services.AddPostgreSqlEventStore(builder.Configuration.GetConnectionString("Events")!);
 ```
 
-See [`docs/README.md`](docs/README.md) for full configuration (connection string, schema name, table name, BatchSize, multi-tenancy).
+See [`docs/README.md`](https://github.com/SCOJH/compendium-eventsourcing/blob/main/docs/README.md) for full configuration (connection string, schema name, table name, BatchSize, multi-tenancy).
+
+Coming from 1.0.2 or earlier: projections may have missed events and have to be rebuilt, and the package brings Npgsql 10.
+Read [the changelog](https://github.com/SCOJH/compendium-eventsourcing/blob/main/CHANGELOG.md) before upgrading.
+
+## One connection pool for the application
+
+The event store opens a pool of its own from its connection string. To share the `NpgsqlDataSource` of the application, register
+the store again and pass it:
+
+```csharp
+services.AddPostgreSqlEventStore(options => options.ConnectionString = connectionString);
+services.AddSingleton(provider => ActivatorUtilities.CreateInstance<PostgreSqlEventStore>(
+    provider, provider.GetRequiredService<NpgsqlDataSource>()));
+```
+
+A data source that is only registered in the container is not used, because it may be the one of another database. The connection
+string stays mandatory. Projections, checkpoints and sagas use it, not the data source.
+
+## Errors
+
+An error of the event store has the type `Unavailable` when another attempt may succeed, and `Failure` when the database will refuse
+again. After an append, `Unavailable` does not say that nothing was written: the answer may have been lost on its way. Retry with the
+same expected version, and a conflict then tells that the events are there; with `-1` they would be written twice.
 
 ## Stored event names
 
@@ -41,17 +64,16 @@ hand without one keeps writing `AssemblyQualifiedName`s and logs a warning once.
 
 ## Versioning
 
-This package continues the version sequence of `Compendium.Adapters.PostgreSQL` originally published from the framework monorepo (last framework-published version: `1.0.0-preview.8`). The first release from this repo is `v1.0.0-preview.9`. Versions are driven by git tags via [MinVer](https://github.com/adamralph/minver) — see [`docs/RELEASE.md`](docs/RELEASE.md).
+Versions 1.1.0 and later come from this repository, 1.0.x from the ones it replaces. Versions are driven by git tags via [MinVer](https://github.com/adamralph/minver) — see [`docs/RELEASE.md`](https://github.com/SCOJH/compendium-eventsourcing/blob/main/docs/RELEASE.md).
 
 ## Repository conventions
 
 | Aspect | Choice |
 |---|---|
-| Target | .NET 9, C# 13 |
-| DB driver | [Npgsql 9.0.x](https://www.nuget.org/packages/Npgsql) + [Dapper 2.1.x](https://www.nuget.org/packages/Dapper) |
-| Test framework | xUnit 2.9.3 + FluentAssertions 6.12.1 + NSubstitute 5.1.0 |
-| Integration tests | [Testcontainers](https://dotnet.testcontainers.org) 4.11.0 (Docker required) |
-| Coverage gate | 199 unit tests, 90 %+ line coverage on the unit-testable surface |
+| Target | .NET 9 and .NET 10, C# 13 |
+| DB driver | [Npgsql 10.0.x](https://www.nuget.org/packages/Npgsql) + [Dapper 2.1.x](https://www.nuget.org/packages/Dapper) |
+| Test framework | xUnit + AwesomeAssertions + NSubstitute |
+| Integration tests | [Testcontainers](https://dotnet.testcontainers.org) (Docker required) |
 | Result pattern | `Result<T>` from `Compendium.Core` |
 
 ## Build & test locally

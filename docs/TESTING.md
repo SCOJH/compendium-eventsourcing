@@ -59,10 +59,10 @@ bash scripts/selftest.sh                        # test the harness itself
 
 | Assembly · target | Executed / discovered | Passed | Failed | Skipped | Not reached | Gate |
 |---|---:|---:|---:|---:|---:|---|
-| `Compendium.Adapters.PostgreSQL.Tests` · `net9.0` | 199 / 199 | 199 | 0 | 0 | 0 | OK |
-| `Compendium.Adapters.PostgreSQL.Tests` · `net10.0` | 199 / 199 | 199 | 0 | 0 | 0 | OK |
-| `Compendium.Adapters.PostgreSQL.IntegrationTests` · `net9.0` | 24 / 28 | 24 | 0 | 4 | 0 | within budget |
-| `Compendium.Adapters.PostgreSQL.IntegrationTests` · `net10.0` | 24 / 28 | 24 | 0 | 4 | 0 | within budget |
+| `Compendium.Adapters.PostgreSQL.Tests` · `net9.0` | 207 / 207 | 207 | 0 | 0 | 0 | OK |
+| `Compendium.Adapters.PostgreSQL.Tests` · `net10.0` | 207 / 207 | 207 | 0 | 0 | 0 | OK |
+| `Compendium.Adapters.PostgreSQL.IntegrationTests` · `net9.0` | 64 / 67 | 64 | 0 | 0 | 3 | within budget |
+| `Compendium.Adapters.PostgreSQL.IntegrationTests` · `net10.0` | 64 / 67 | 64 | 0 | 0 | 3 | within budget |
 
 *(Illustrative shape. The real numbers come from the run. One row per target:
 the same tests run once per runtime.)*
@@ -104,7 +104,7 @@ decision goes in this file, with its reason, and the number of tests it costs is
 printed on every run.
 
 The same rule applies to the escape hatches. `--skip-integration` and a missing
-Docker both leave 28 tests unrun against a budget of 4, so both exit non-zero.
+Docker both leave 67 tests unrun against a budget of 3, so both exit non-zero.
 Skipping the lane is allowed; calling the result green is not. Use the flag to
 get a fast unit loop offline, and read the exit code as "you did not run
 everything" rather than as a failure.
@@ -155,24 +155,18 @@ invented number.
 
 ## Census — what exists in this repository
 
-Counted from the source at the commit that introduced this document.
+Per target; every test runs once on .NET 9 and once on .NET 10.
 
-| Project | Test files | Tests | Executed with Docker | Never run |
-|---|---:|---:|---:|---:|
-| `tests/Unit/Compendium.Adapters.PostgreSQL.Tests` | — | 199 | 199 | 0 |
-| `tests/Integration/Compendium.Adapters.PostgreSQL.IntegrationTests` | 3 test classes + 3 fixtures | 28 | 24 | 4 |
+| Project | Tests | Executed with Docker | Never run |
+|---|---:|---:|---:|
+| `tests/Unit/Compendium.Adapters.PostgreSQL.Tests` | 207 | 207 | 0 |
+| `tests/Integration/Compendium.Adapters.PostgreSQL.IntegrationTests` | 67 | 64 | 3 |
 
-The integration assembly's 28 tests all carry `[RequiresDockerFact]`:
-
-| File | Tests | Of which `Skip = …` |
-|---|---:|---:|
-| `EventStore/PostgreSqlEventStoreIntegrationTests.cs` | 16 | 1 — a timing-sensitive throughput assertion |
-| `Projections/ProjectionManagerIntegrationTests.cs` | 8 | 3 — flaky event seeding |
-| `Sagas/PostgresProcessManagerStateReloadTests.cs` | 4 | 0 |
-
-Those four `Skip =` are the whole of the never-run budget. Each states its
-reason at the test; none is a filter, and all four are visible in every run
-summary rather than being absorbed into a green check.
+The integration tests all carry `[RequiresDockerFact]` or `[RequiresDockerTheory]`. The
+three that never run carry `Skip = …` for their flaky event seeding, in
+`Projections/ProjectionManagerIntegrationTests.cs`. They are the whole of the never-run
+budget: each states its reason at the test, none is a filter, and all are visible in every
+run summary rather than being absorbed into a green check.
 
 The seven tests of PR #17, all in
 `EventStore/PostgreSqlEventStoreIntegrationTests.cs`, none of them skipped:

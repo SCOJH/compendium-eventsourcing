@@ -1,6 +1,6 @@
 # Compendium — `eventsourcing` domain
 
-Event-store persistence adapters for the [Compendium](https://github.com/sassy-solutions/compendium) event-sourcing framework, assembled per **ADR-0007** (repo-per-domain topology). This repo owns everything a service needs to persist and stream events durably: the adapters implement `IEventStore` and friends from the base `Compendium.Abstractions` package, which stays in the framework and is consumed here as a regular NuGet reference.
+Event-store persistence adapters for the [Compendium](https://github.com/SCOJH/Compendium) event-sourcing framework, assembled per **ADR-0007** (repo-per-domain topology). This repo owns everything a service needs to persist and stream events durably: the adapters implement `IEventStore` and friends from the base `Compendium.Abstractions` package, which stays in the framework and is consumed here as a regular NuGet reference.
 
 ## Packages
 
@@ -27,7 +27,7 @@ Package IDs are unchanged from their original single-adapter repos — upgrading
 dotnet add package Compendium.Adapters.PostgreSQL
 ```
 
-Packages publish to GitHub Packages (`https://nuget.pkg.github.com/SCOJH/index.json`) first, then nuget.org.
+Packages publish to nuget.org, then to GitHub Packages (`https://nuget.pkg.github.com/SCOJH/index.json`).
 
 ## Layout
 
@@ -35,7 +35,7 @@ Packages publish to GitHub Packages (`https://nuget.pkg.github.com/SCOJH/index.j
 src/
   Compendium.Adapters.PostgreSQL/       # the adapter (packable)
 tests/
-  Unit/Compendium.Adapters.PostgreSQL.Tests/                 # 199 unit tests, no Docker
+  Unit/Compendium.Adapters.PostgreSQL.Tests/                 # unit tests, no Docker
   Integration/Compendium.Adapters.PostgreSQL.IntegrationTests/  # [RequiresDocker], Testcontainers PostgreSQL
 ```
 

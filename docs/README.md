@@ -84,4 +84,4 @@ For schema bootstrapping in a non-dev environment, run the migrations under `tes
 
 - [API Reference: Compendium.Adapters.PostgreSQL.Configuration](../api/Compendium.Adapters.PostgreSQL.Configuration.html)
 - [Event Sourcing concept](../concepts/event-sourcing.md)
-- [`samples/02-MultiTenant-WithPostgres`](https://github.com/sassy-solutions/compendium/tree/main/samples/02-MultiTenant-WithPostgres)
+- [`samples/02-MultiTenant-WithPostgres`](https://github.com/SCOJH/Compendium/tree/main/samples/02-MultiTenant-WithPostgres)

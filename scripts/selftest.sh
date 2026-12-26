@@ -122,9 +122,13 @@ INTEG="Compendium.Adapters.PostgreSQL.IntegrationTests"
 write_config() { printf '%s\n' "$@" > "$tmp/config.tsv"; export STUB_CONFIG="$tmp/config.tsv"; }
 green_unit="$UNIT	199	199	199	199	0	0	0"
 
+# The stubbed runs below skip 4 integration tests: they read their own budget fixture,
+# never tests/unrun-budget.tsv, so tightening the real budget cannot break the harness tests.
+printf '%s\t4\tfixture: four stubbed skips\n' "$INTEG" > "$tmp/run-budget.tsv"
+
 run_tests() {  # run_tests <results-subdir> [extra args...]
     local sub="$1"; shift
-    "$repo_root/scripts/run-tests.sh" --results-directory "$tmp/$sub" --no-build "$@" 2>&1
+    "$repo_root/scripts/run-tests.sh" --results-directory "$tmp/$sub" --no-build --budget "$tmp/run-budget.tsv" "$@" 2>&1
 }
 
 echo "run-tests.sh"

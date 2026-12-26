@@ -11,8 +11,12 @@ using Compendium.Adapters.PostgreSQL.EventStore;
 using Compendium.Adapters.PostgreSQL.Projections;
 using Compendium.Core.EventSourcing;
 using Compendium.Infrastructure.EventSourcing;
+using Compendium.Infrastructure.Observability;
 using Compendium.Infrastructure.Projections;
+using Compendium.Multitenancy;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using IProjectionStore = Compendium.Infrastructure.Projections.IProjectionStore;
 
 namespace Compendium.Adapters.PostgreSQL.DependencyInjection;
@@ -23,7 +27,9 @@ namespace Compendium.Adapters.PostgreSQL.DependencyInjection;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    /// Adds PostgreSQL event store to the service collection.
+    /// Adds PostgreSQL event store to the service collection. It opens a pool of its own from the connection string of the options,
+    /// even when the container has an <c>NpgsqlDataSource</c>; to share that one, register the store again after this call and pass
+    /// it to the constructor.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="configurationAction">Optional configuration action.</param>
@@ -43,8 +49,16 @@ public static class ServiceCollectionExtensions
         // Register event deserializer (required by PostgreSqlEventStore)
         services.AddSingleton<IEventDeserializer, SecureEventDeserializer>();
 
-        // Register event store (both as interface and concrete type for streaming event store)
-        services.AddSingleton<PostgreSqlEventStore>();
+        // Register event store (both as interface and concrete type for streaming event store).
+        // Built by hand and not by the container, which would also fill the parameter dataSource with an NpgsqlDataSource the
+        // application registered for something else: the events would silently go to that database, not to the configured one.
+        services.AddSingleton(provider => new PostgreSqlEventStore(
+            provider.GetRequiredService<IOptions<PostgreSqlOptions>>(),
+            provider.GetRequiredService<IEventDeserializer>(),
+            provider.GetRequiredService<ILogger<PostgreSqlEventStore>>(),
+            provider.GetService<ITenantContext>(),
+            provider.GetService<IMetrics>(),
+            provider.GetRequiredService<IEventTypeRegistry>()));
         services.AddSingleton<IEventStore>(sp => sp.GetRequiredService<PostgreSqlEventStore>());
 
         return services;
