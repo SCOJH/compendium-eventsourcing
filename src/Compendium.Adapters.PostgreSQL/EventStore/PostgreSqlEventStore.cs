@@ -330,8 +330,14 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to append events to aggregate {AggregateId} using COPY", aggregateId);
-                return Error.Failure("EventStore.AppendFailed", ex.Message);
+                return Failed("EventStore.AppendFailed", ex);
             }
+        }
+        catch (NpgsqlException ex)
+        {
+            // The connection could not be opened: an error like any other, as for the reads.
+            _logger.LogError(ex, "Failed to connect to append events to aggregate {AggregateId}", aggregateId);
+            return Failed("EventStore.AppendFailed", ex);
         }
         finally
         {
@@ -458,8 +464,14 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to append events to aggregate {AggregateId}", aggregateId);
-                return Error.Failure("EventStore.AppendFailed", ex.Message);
+                return Failed("EventStore.AppendFailed", ex);
             }
+        }
+        catch (NpgsqlException ex)
+        {
+            // The connection could not be opened: an error like any other, as for the reads.
+            _logger.LogError(ex, "Failed to connect to append events to aggregate {AggregateId}", aggregateId);
+            return Failed("EventStore.AppendFailed", ex);
         }
         finally
         {
@@ -613,8 +625,14 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to append events to aggregate {AggregateId}", aggregateId);
-                return Error.Failure("EventStore.AppendFailed", ex.Message);
+                return Failed("EventStore.AppendFailed", ex);
             }
+        }
+        catch (NpgsqlException ex)
+        {
+            // The connection could not be opened: an error like any other, as for the reads.
+            _logger.LogError(ex, "Failed to connect to append events to aggregate {AggregateId}", aggregateId);
+            return Failed("EventStore.AppendFailed", ex);
         }
         finally
         {
@@ -700,7 +718,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to get events for aggregate {AggregateId}", aggregateId);
-            return Error.Failure("EventStore.GetEventsFailed", ex.Message);
+            return Failed("EventStore.GetEventsFailed", ex);
         }
         finally
         {
@@ -768,7 +786,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to get events for aggregate {AggregateId} from version {FromVersion}", aggregateId, fromVersion);
-            return Error.Failure("EventStore.GetEventsFromVersionFailed", ex.Message);
+            return Failed("EventStore.GetEventsFromVersionFailed", ex);
         }
         finally
         {
@@ -863,7 +881,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to get paginated events for aggregate {AggregateId}", aggregateId);
-            return Error.Failure("EventStore.GetEventsPaginatedFailed", ex.Message);
+            return Failed("EventStore.GetEventsPaginatedFailed", ex);
         }
         finally
         {
@@ -939,7 +957,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
         {
             _logger.LogError(ex, "Failed to get events for aggregate {AggregateId} in range {FromVersion}-{ToVersion}",
                 aggregateId, fromVersion, toVersion);
-            return Error.Failure("EventStore.GetEventsInRangeFailed", ex.Message);
+            return Failed("EventStore.GetEventsInRangeFailed", ex);
         }
         finally
         {
@@ -998,7 +1016,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to get last event for aggregate {AggregateId}", aggregateId);
-            return Error.Failure("EventStore.GetLastEventFailed", ex.Message);
+            return Failed("EventStore.GetLastEventFailed", ex);
         }
         finally
         {
@@ -1040,7 +1058,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to get version for aggregate {AggregateId}", aggregateId);
-            return Error.Failure("EventStore.GetVersionFailed", ex.Message);
+            return Failed("EventStore.GetVersionFailed", ex);
         }
         finally
         {
@@ -1082,7 +1100,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to check existence for aggregate {AggregateId}", aggregateId);
-            return Error.Failure("EventStore.ExistsFailed", ex.Message);
+            return Failed("EventStore.ExistsFailed", ex);
         }
         finally
         {
@@ -1140,7 +1158,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to get event store statistics");
-            return Error.Failure("EventStore.GetStatisticsFailed", ex.Message);
+            return Failed("EventStore.GetStatisticsFailed", ex);
         }
         finally
         {
@@ -1223,7 +1241,7 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to initialize PostgreSQL event store schema");
-            return Error.Failure("EventStore.SchemaInitializationFailed", ex.Message);
+            return Failed("EventStore.SchemaInitializationFailed", ex);
         }
     }
 
@@ -1288,6 +1306,25 @@ public sealed class PostgreSqlEventStore : IEventStore, IAsyncDisposable
                 "EventStore.DeserializationFailed",
                 $"Failed to deserialize event of type '{eventType}' of stream '{streamId}': {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Tells the caller whether another attempt makes sense: <see cref="ErrorType.Unavailable"/> when the database did not answer,
+    /// or not yet, <see cref="ErrorType.Failure"/> when it refused and will refuse again.
+    /// </summary>
+    /// <remarks>
+    /// After an append, <see cref="ErrorType.Unavailable"/> does not say that nothing was written: the answer may have been lost
+    /// after the database accepted the events. Retry with the same expected version, which turns that case into a conflict;
+    /// with -1 the events would be written twice.
+    /// </remarks>
+    /// <param name="code">The error code.</param>
+    /// <param name="exception">What the driver has thrown.</param>
+    /// <returns>The error.</returns>
+    internal static Error Failed(string code, Exception exception)
+    {
+        // 25006: the server is read-only since a failover, a later connection finds the new primary. Npgsql does not count it.
+        var passing = exception is NpgsqlException { IsTransient: true } or PostgresException { SqlState: "25006" };
+        return passing ? Error.Unavailable(code, exception.Message) : Error.Failure(code, exception.Message);
     }
 
     /// <summary>

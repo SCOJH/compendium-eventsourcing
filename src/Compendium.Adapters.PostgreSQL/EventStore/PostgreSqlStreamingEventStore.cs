@@ -401,7 +401,7 @@ public sealed class PostgreSqlStreamingEventStore : IStreamingEventStore, IAsync
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to initialize streaming event store schema");
-            return Result.Failure(Error.Failure("StreamingEventStore.InitializationFailed", ex.Message));
+            return PostgreSqlEventStore.Failed("StreamingEventStore.InitializationFailed", ex);
         }
         finally
         {
