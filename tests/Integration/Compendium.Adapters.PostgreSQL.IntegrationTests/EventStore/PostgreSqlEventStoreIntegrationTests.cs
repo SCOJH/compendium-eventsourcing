@@ -352,12 +352,70 @@ public sealed class PostgreSqlEventStoreIntegrationTests : IAsyncLifetime
         notExistsResult.Value.Should().BeFalse();
     }
 
-    [RequiresDockerFact(Skip = "Flaky: Performance varies significantly in CI environments. Requires investigation.")]
-    public async Task PerformanceTest_ShouldHandle1000EventsQuickly()
+    // A single append of 500 events or more goes through the COPY path. That path failed on every
+    // call until the importer was disposed before the commit ("connection already in state Copy"),
+    // and nothing caught it because the only test that reached it was skipped for its timing.
+    // These tests check correctness only: no clock assertion, so CI load cannot make them flaky.
+    [RequiresDockerTheory]
+    [InlineData(499)]    // last size on the multi-row INSERT path
+    [InlineData(500)]    // first size on the COPY path
+    [InlineData(1000)]
+    public async Task AppendEventsAsync_OneLargeBatch_StoresEveryEventInOrder(int count)
     {
-        // Arrange
         var aggregateId = Guid.NewGuid().ToString();
-        var events = Enumerable.Range(1, 1000).Select(i => new TestEvent
+        var events = BuildEvents(aggregateId, count);
+
+        var result = await _eventStore!.AppendEventsAsync(aggregateId, events, -1);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : string.Empty);
+        var stored = await _eventStore.GetEventsAsync(aggregateId);
+        stored.IsSuccess.Should().BeTrue();
+        stored.Value.Should().HaveCount(count);
+        stored.Value.Select(e => ((TestEvent)e).Data)
+            .Should().Equal(Enumerable.Range(1, count).Select(i => $"Event {i}"));
+        var version = await _eventStore.GetVersionAsync(aggregateId);
+        version.IsSuccess.Should().BeTrue();
+        version.Value.Should().Be(count);
+    }
+
+    [RequiresDockerFact]
+    public async Task AppendEventsAsync_OneHundredThousandEventsAtOnce_StoresThemAll()
+    {
+        const int count = 100_000;
+        var aggregateId = Guid.NewGuid().ToString();
+        var events = BuildEvents(aggregateId, count);
+
+        var stopwatch = Stopwatch.StartNew();
+        var result = await _eventStore!.AppendEventsAsync(aggregateId, events, -1);
+        stopwatch.Stop();
+        Console.WriteLine($"100000 events appended in {stopwatch.ElapsedMilliseconds}ms");
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error.Message : string.Empty);
+        var version = await _eventStore.GetVersionAsync(aggregateId);
+        version.IsSuccess.Should().BeTrue();
+        version.Value.Should().Be(count);
+        var tail = await _eventStore.GetEventsAsync(aggregateId, count - 2);
+        tail.IsSuccess.Should().BeTrue();
+        tail.Value.Select(e => ((TestEvent)e).Data).Should().Contain($"Event {count}");
+    }
+
+    [RequiresDockerFact]
+    public async Task AppendEventsAsync_LargeBatchOnStaleVersion_IsRefusedAndWritesNothing()
+    {
+        var aggregateId = Guid.NewGuid().ToString();
+        (await _eventStore!.AppendEventsAsync(aggregateId, BuildEvents(aggregateId, 1), -1)).IsSuccess.Should().BeTrue();
+
+        var batch = BuildEvents(aggregateId, 600, firstVersion: 2);
+        // -1 means "any version"; 0 is a stale expectation, since the stream is at version 1.
+        var stale = await _eventStore.AppendEventsAsync(aggregateId, batch, 0);
+
+        stale.IsFailure.Should().BeTrue();
+        var version = await _eventStore.GetVersionAsync(aggregateId);
+        version.Value.Should().Be(1);
+    }
+
+    private static List<IDomainEvent> BuildEvents(string aggregateId, int count, int firstVersion = 1) =>
+        Enumerable.Range(firstVersion, count).Select(i => new TestEvent
         {
             EventId = Guid.NewGuid(),
             AggregateId = aggregateId,
@@ -366,24 +424,6 @@ public sealed class PostgreSqlEventStoreIntegrationTests : IAsyncLifetime
             AggregateVersion = i,
             Data = $"Event {i}"
         }).Cast<IDomainEvent>().ToList();
-
-        // Act
-        var stopwatch = Stopwatch.StartNew();
-        // Use -1 for new stream (expectedVersion: 0 means "stream exists with version 0")
-        var result = await _eventStore!.AppendEventsAsync(aggregateId, events, -1);
-        stopwatch.Stop();
-
-        // Assert
-        result.IsSuccess.Should().BeTrue();
-        Console.WriteLine($"Performance test took {stopwatch.ElapsedMilliseconds}ms");
-        // Increased tolerance for remote PostgreSQL database
-        stopwatch.ElapsedMilliseconds.Should().BeLessThan(60000); // Should complete within 60 seconds for remote DB
-
-        // Verify all events were stored
-        var retrievedResult = await _eventStore.GetEventsAsync(aggregateId);
-        retrievedResult.IsSuccess.Should().BeTrue();
-        retrievedResult.Value.Should().HaveCount(1000);
-    }
 
     [RequiresDockerFact]
     public async Task GetStatisticsAsync_ShouldReturnAccurateStatistics()
